@@ -1,8 +1,6 @@
-version: '3.8'
-
 services:
   mariadb-test:
-    image: mariadb:10.11
+    image: mariadb:13.1
     container_name: lightningtables-mariadb-test
     restart: unless-stopped
     environment:
