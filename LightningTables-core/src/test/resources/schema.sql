@@ -1,14 +1,12 @@
--- Create users table
 CREATE TABLE IF NOT EXISTS users (
-    id INT AUTO_INCREMENT PRIMARY KEY,
+    id UUID NOT NULL PRIMARY KEY DEFAULT UUID_v7(),
     first_name VARCHAR(255) NOT NULL,
     last_name VARCHAR(255) NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- Create transactions table
 CREATE TABLE IF NOT EXISTS transactions (
-    id INT AUTO_INCREMENT PRIMARY KEY,
+    id UUID NOT NULL PRIMARY KEY DEFAULT UUID_v7(),
     user_id INT NOT NULL,
     type ENUM('CREDIT', 'DEBIT') NOT NULL,
     service ENUM('CALL', 'SMS', 'DATA') NOT NULL,
