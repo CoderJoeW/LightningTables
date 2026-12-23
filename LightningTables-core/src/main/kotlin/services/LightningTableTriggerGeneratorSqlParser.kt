@@ -1,10 +1,8 @@
 package com.coderjoe.lightningtables.core.services
 
 import net.sf.jsqlparser.expression.Function
-import net.sf.jsqlparser.parser.CCJSqlParserUtil
 import net.sf.jsqlparser.schema.Column
 import net.sf.jsqlparser.statement.select.PlainSelect
-import net.sf.jsqlparser.statement.select.Select
 import net.sf.jsqlparser.statement.select.SelectItem
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import net.sf.jsqlparser.schema.Table as SqlTable
@@ -15,7 +13,13 @@ data class BackfillContext(
     val groupByColumns: List<String>,
     val aggregates: List<AggregateInfo>,
     val whereClause: String?,
-)
+    /** [whereClause] for use in a trigger, reading the row as it was before the change. */
+    val oldRowPredicate: String?,
+) {
+    /** Holds the number of base table rows in each group. */
+    val rowCountColumn: String
+        get() = aggregates.rowCountColumn
+}
 
 data class TriggerGeneratorResult(
     val lightningTableName: String,
@@ -30,7 +34,11 @@ data class AggregateInfo(
     val func: String,
     val col: String,
     val alias: String,
+    val isHidden: Boolean = false,
 )
+
+private val List<AggregateInfo>.rowCountColumn: String
+    get() = first { it.func == "COUNT" }.alias
 
 data class PassColumnInfo(
     val col: String,
@@ -62,19 +70,18 @@ class LightningTableTriggerGeneratorSqlParser {
         query: String,
         lightningTable: String? = null,
     ): TriggerGeneratorResult {
-        val normalizedQuery = normalizeQuery(query)
-        val plainSelect = parseAndValidateQuery(normalizedQuery)
-        val parsedQuery = extractQueryComponents(plainSelect, normalizedQuery)
+        val supportedSelect = SupportedSelect.parse(query)
+        val parsedQuery = extractQueryComponents(supportedSelect)
 
         val columnDefinitions = loadColumnDefinitionsIfNeeded(parsedQuery.baseTableName, parsedQuery.groupByColumns)
         val aggregateColumnTypes = loadAggregateColumnTypes(parsedQuery.baseTableName, parsedQuery.aggregates)
         val lightningTableName = lightningTable ?: generateLightningTableName(parsedQuery.baseTableName, parsedQuery.groupByColumns)
         val tableDdl = buildLightningTableDDL(lightningTableName, columnDefinitions, parsedQuery.aggregates, aggregateColumnTypes)
 
-        val wherePredicates = buildWherePredicates(parsedQuery.whereClause)
+        val wherePredicates = buildWherePredicates(supportedSelect)
         val upsertComponents = buildUpsertComponents(columnDefinitions, parsedQuery.aggregates)
         val triggers =
-            buildTriggers(parsedQuery.baseTableName, lightningTableName, wherePredicates, upsertComponents, parsedQuery.whereClause)
+            buildTriggers(parsedQuery, lightningTableName, wherePredicates, upsertComponents, aggregateColumnTypes)
         val triggerNames =
             mapOf(
                 "insert" to "${lightningTableName}_after_insert",
@@ -95,46 +102,15 @@ class LightningTableTriggerGeneratorSqlParser {
                     groupByColumns = parsedQuery.groupByColumns,
                     aggregates = parsedQuery.aggregates,
                     whereClause = parsedQuery.whereClause,
+                    oldRowPredicate = supportedSelect.whereClause("OLD"),
                 ),
         )
     }
 
-    private fun normalizeQuery(query: String): String {
-        return query.trim().trimEnd(';', ' ', '\t', '\n', '\r') + ";"
-    }
-
-    private fun parseAndValidateQuery(query: String): PlainSelect {
-        val statement = parseQuery(query)
-        validateSelectStatement(statement)
-        return extractPlainSelect(statement)
-    }
-
-    private fun parseQuery(query: String): net.sf.jsqlparser.statement.Statement {
-        return try {
-            CCJSqlParserUtil.parse(query)
-        } catch (e: Exception) {
-            throw IllegalArgumentException("Failed to parse SQL: ${e.message}", e)
-        }
-    }
-
-    private fun validateSelectStatement(statement: net.sf.jsqlparser.statement.Statement) {
-        if (statement !is Select) {
-            throw IllegalArgumentException("Query must be a SELECT statement.")
-        }
-    }
-
-    private fun extractPlainSelect(statement: net.sf.jsqlparser.statement.Statement): PlainSelect {
-        @Suppress("DEPRECATION")
-        return (statement as Select).selectBody as? PlainSelect
-            ?: throw IllegalArgumentException("Only simple SELECT queries are supported.")
-    }
-
-    private fun extractQueryComponents(
-        plainSelect: PlainSelect,
-        originalQuery: String,
-    ): ParsedQuery {
+    private fun extractQueryComponents(supportedSelect: SupportedSelect): ParsedQuery {
+        val plainSelect = supportedSelect.select
         val baseTableName = extractBaseTableName(plainSelect)
-        val whereClause = extractWhereClause(originalQuery)
+        val whereClause = supportedSelect.whereClause()
         val groupByColumns = extractGroupByColumns(plainSelect)
         val (aggregates, passThroughColumns) = extractSelectListComponents(plainSelect, groupByColumns)
 
@@ -187,8 +163,16 @@ class LightningTableTriggerGeneratorSqlParser {
         }
 
         validateAggregatesPresent(aggregates)
-        return Pair(aggregates, passThroughColumns)
+        return Pair(withRowCount(aggregates), passThroughColumns)
     }
+
+    /** Every lightning table counts its rows, so that it knows when a group is empty. */
+    private fun withRowCount(aggregates: List<AggregateInfo>): List<AggregateInfo> =
+        if (aggregates.any { it.func == "COUNT" }) {
+            aggregates
+        } else {
+            aggregates + AggregateInfo("COUNT", "*", "lightning_row_count", isHidden = true)
+        }
 
     private fun processSelectItem(
         selectItem: Any,
@@ -231,6 +215,7 @@ class LightningTableTriggerGeneratorSqlParser {
     ) {
         val functionName = function.name.uppercase()
         validateAggregateFunction(functionName)
+        require(!function.isDistinct) { "$functionName(DISTINCT ...) is not supported." }
 
         val argument = extractAggregateArgument(function)
         validateAggregateArgument(functionName, argument)
@@ -285,6 +270,7 @@ class LightningTableTriggerGeneratorSqlParser {
     private data class ColumnMetadata(
         val columnType: String,
         val isNullable: Boolean,
+        val collation: String?,
     )
 
     private fun loadColumnDefinitionsIfNeeded(
@@ -304,7 +290,9 @@ class LightningTableTriggerGeneratorSqlParser {
 
         return groupByColumns.associateWith { col ->
             val meta = metadata[col]!!
-            "`$col` ${meta.columnType} ${if (meta.isNullable) "NULL" else "NOT NULL"}"
+            // Without the same collation, groups could be merged and comparisons with the base table could fail.
+            val collation = meta.collation?.let { "COLLATE $it " }.orEmpty()
+            "`$col` ${meta.columnType} $collation${if (meta.isNullable) "NULL" else "NOT NULL"}"
         }
     }
 
@@ -332,7 +320,7 @@ class LightningTableTriggerGeneratorSqlParser {
             val placeholders = columnNames.joinToString(",") { "?" }
             val sql =
                 """
-                SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE
+                SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLLATION_NAME
                 FROM INFORMATION_SCHEMA.COLUMNS
                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME IN ($placeholders)
                 """.trimIndent()
@@ -351,7 +339,7 @@ class LightningTableTriggerGeneratorSqlParser {
                         val columnName = rs.getString("COLUMN_NAME")
                         val columnType = rs.getString("COLUMN_TYPE")
                         val isNullable = rs.getString("IS_NULLABLE") == "YES"
-                        result[columnName] = ColumnMetadata(columnType, isNullable)
+                        result[columnName] = ColumnMetadata(columnType, isNullable, rs.getString("COLLATION_NAME"))
                     }
                 }
                 result
@@ -417,7 +405,7 @@ class LightningTableTriggerGeneratorSqlParser {
             "`${aggregate.alias}` $columnType NOT NULL DEFAULT 0"
         } else if (aggregate.func == "COUNT") {
             // Use signed BIGINT for COUNT to allow negative values in DELETE trigger upserts
-            "`${aggregate.alias}` BIGINT NOT NULL DEFAULT 0"
+            "`${aggregate.alias}` BIGINT NOT NULL DEFAULT 0" + if (aggregate.isHidden) " INVISIBLE" else ""
         } else {
             "`${aggregate.alias}` BIGINT UNSIGNED NOT NULL DEFAULT 0"
         }
@@ -428,16 +416,16 @@ class LightningTableTriggerGeneratorSqlParser {
         columnDefinitions: List<String>,
         primaryKeyColumns: String,
     ): String {
-        return """CREATE TABLE IF NOT EXISTS `$tableName` (
+        // No IF NOT EXISTS: the backfill empties this table, so it must never be one that already existed.
+        return """CREATE TABLE `$tableName` (
   ${columnDefinitions.joinToString(",\n  ")},
   PRIMARY KEY ($primaryKeyColumns)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"""
     }
 
-    private fun buildWherePredicates(whereClause: String?): Pair<String, String> {
-        val oldRowPredicate = if (whereClause != null) prefixPredicateWithRowReference(whereClause, "OLD") else "1"
-        val newRowPredicate = if (whereClause != null) prefixPredicateWithRowReference(whereClause, "NEW") else "1"
-        return Pair(oldRowPredicate, newRowPredicate)
+    private fun buildWherePredicates(select: SupportedSelect): Pair<String, String> {
+        fun predicate(rowReference: String) = select.whereClause(rowReference)?.let { "($it)" } ?: "1"
+        return Pair(predicate("OLD"), predicate("NEW"))
     }
 
     private fun buildUpsertComponents(
@@ -510,12 +498,13 @@ class LightningTableTriggerGeneratorSqlParser {
     }
 
     private fun buildTriggers(
-        baseTableName: String,
+        parsedQuery: ParsedQuery,
         lightningTableName: String,
         wherePredicates: Pair<String, String>,
         upsertComponents: UpsertComponents,
-        whereClause: String? = null,
+        aggregateColumnTypes: Map<String, String>,
     ): Map<String, String> {
+        val baseTableName = parsedQuery.baseTableName
         val (oldRowPredicate, newRowPredicate) = wherePredicates
 
         val oldUpsertStatement =
@@ -540,11 +529,10 @@ class LightningTableTriggerGeneratorSqlParser {
 
         val cleanupStatement =
             buildCleanupStatement(
+                parsedQuery,
                 lightningTableName,
-                baseTableName,
-                upsertComponents.keyColumns,
-                upsertComponents.keyOldExpressions,
-                whereClause,
+                upsertComponents.keyColumns.zip(upsertComponents.keyOldExpressions) { column, value -> "$column = $value" },
+                aggregateColumnTypes,
             )
 
         val triggerGen = TriggerGenerator()
@@ -570,25 +558,35 @@ class LightningTableTriggerGeneratorSqlParser {
         )
     }
 
+    /**
+     * Removes a group once its last row is gone.
+     *
+     * While a backfill runs, a row count of 0 can also mean that a deleted row is still to be added.
+     * Its amount is then still missing from the totals, and removing the group would lose that.
+     * So the totals must be 0 as well or, for inexact types that may not return to 0, the group must
+     * have no rows left in the base table.
+     */
     private fun buildCleanupStatement(
+        parsedQuery: ParsedQuery,
         lightningTableName: String,
-        baseTableName: String,
-        keyColumns: List<String>,
-        keyOldExpressions: List<String>,
-        whereClause: String? = null,
+        keyConditions: List<String>,
+        aggregateColumnTypes: Map<String, String>,
     ): String {
-        val summaryWhereClause =
-            keyColumns.zip(keyOldExpressions)
-                .joinToString(" AND ") { (col, oldExpr) -> "$col = $oldExpr" }
-        val existsWhereClause =
-            keyColumns.zip(keyOldExpressions)
-                .joinToString(" AND ") { (col, oldExpr) -> "$col = $oldExpr" }
-        val existsFilter = if (whereClause != null) " AND $whereClause" else ""
-        return "DELETE FROM `$lightningTableName` " +
-            "WHERE $summaryWhereClause " +
-            "AND NOT EXISTS " +
-            "(SELECT 1 FROM `$baseTableName` " +
-            "WHERE $existsWhereClause$existsFilter);"
+        val aggregates = parsedQuery.aggregates
+        val hasExactTotals =
+            aggregates.filter { it.func == "SUM" }.all { EXACT_TYPE.containsMatchIn(aggregateColumnTypes[it.col].orEmpty()) }
+
+        val isEmpty =
+            if (hasExactTotals) {
+                aggregates.map { "`${it.alias}` = 0" }
+            } else {
+                val rows = keyConditions + listOfNotNull(parsedQuery.whereClause?.let { "($it)" })
+                listOf(
+                    "`${aggregates.rowCountColumn}` = 0",
+                    "NOT EXISTS (SELECT 1 FROM `${parsedQuery.baseTableName}` WHERE ${rows.joinToString(" AND ")})",
+                )
+            }
+        return "DELETE FROM `$lightningTableName` WHERE ${(keyConditions + isEmpty).joinToString(" AND ")};"
     }
 
     private fun formatPreview(
@@ -614,66 +612,6 @@ ${triggers["delete"]}"""
         return result
     }
 
-    private fun extractWhereClause(query: String): String? {
-        val whereBeforeGroupBy = extractWhereBeforeGroupBy(query)
-        if (whereBeforeGroupBy != null) {
-            return whereBeforeGroupBy
-        }
-
-        return extractWhereAtEnd(query)
-    }
-
-    private fun extractWhereBeforeGroupBy(query: String): String? {
-        val pattern = Regex("""\bWHERE\b(.*?)\bGROUP\s+BY\b""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        val match = pattern.find(query)
-        return match?.groupValues?.get(1)?.trim()
-    }
-
-    private fun extractWhereAtEnd(query: String): String? {
-        if (!query.uppercase().contains(" WHERE ")) {
-            return null
-        }
-
-        val pattern = Regex("""\bWHERE\b(.*?)$""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        val match = pattern.find(query)
-        return match?.groupValues?.get(1)?.trim()?.trimEnd(';', ' ', '\t', '\n', '\r')
-    }
-
-    private fun prefixPredicateWithRowReference(
-        expression: String,
-        rowReference: String,
-    ): String {
-        val withoutTableQualifiers = removeTableQualifiers(expression)
-        val withPrefixedIdentifiers = prefixColumnIdentifiers(withoutTableQualifiers, rowReference)
-        return "($withPrefixedIdentifiers)"
-    }
-
-    private fun removeTableQualifiers(expression: String): String {
-        return expression.replace(Regex("""`?(\w+)`?\s*\."""), "")
-    }
-
-    private fun prefixColumnIdentifiers(
-        expression: String,
-        prefix: String,
-    ): String {
-        val sqlKeywords = setOf("AND", "OR", "NOT", "IN", "IS", "NULL", "LIKE", "BETWEEN", "CASE", "WHEN", "THEN", "END", "TRUE", "FALSE")
-        val pattern =
-            Regex(
-                """`?([A-Za-z_][A-Za-z0-9_]*)`?""" +
-                    """(?=\s*(=|<>|!=|<|>|<=|>=|IS|IN|LIKE|BETWEEN|\)|\s|${'$'}))""",
-                RegexOption.IGNORE_CASE,
-            )
-
-        return pattern.replace(expression) { matchResult ->
-            val identifier = matchResult.groupValues[1].uppercase()
-            if (identifier in sqlKeywords) {
-                matchResult.value
-            } else {
-                "$prefix.`${matchResult.groupValues[1]}`"
-            }
-        }
-    }
-
     private fun convertToSnakeCase(text: String): String {
         return text.replace(Regex("([a-z])([A-Z])"), "$1_$2")
             .lowercase()
@@ -682,5 +620,9 @@ ${triggers["delete"]}"""
 
     private fun sanitizeIdentifier(identifier: String): String {
         return identifier.replace(Regex("[^a-zA-Z0-9_]"), "_")
+    }
+
+    private companion object {
+        val EXACT_TYPE = Regex("^(tinyint|smallint|mediumint|int|bigint|decimal)\\b", RegexOption.IGNORE_CASE)
     }
 }

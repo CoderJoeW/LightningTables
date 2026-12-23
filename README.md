@@ -1,5 +1,5 @@
-> **⚠️ ALPHA WARNING**
-> This is a very early alpha product under active development. Expect rapid changes, incomplete features, and potential breaking changes. Not recommended for production use at this time.
+> **⛔ DO NOT USE IN PRODUCTION**
+> LightningTables is an early alpha. It adds triggers to your tables, and its [known limitations](#-known-limitations) can make your application's own writes fail or leave a summary with wrong totals. Only use it on data you can afford to lose. Expect breaking changes.
 
 ---
 
@@ -10,12 +10,12 @@
 
 # ⚡ LightningTables (aka the summary slayer)
 
-**Kill summary tables. Get instant, always-up-to-date results.**
+**Kill hand-written summary tables.**
 
-LightningTables is a **materialized view engine for MariaDB** that turns a single query into a fully managed, incrementally updated summary table.
+LightningTables is an experimental **materialized view engine for MariaDB**. It turns a single aggregate query into a summary table that is updated on every write.
 
 You provide the query.
-LightningTables generates the triggers, keeps the data in sync, and guarantees fast reads—automatically.
+LightningTables creates the summary table, generates the triggers that maintain it, and fills it with your existing data.
 
 ![Demo](demo-gif.gif)
 
@@ -23,299 +23,160 @@ LightningTables generates the triggers, keeps the data in sync, and guarantees f
 
 ## 🚀 What LightningTables Does
 
-- Takes a query and **creates a materialized summary table**
-- Automatically generates the **trigger code** required to keep it updated
-- Applies **incremental updates** on INSERT, UPDATE, and DELETE
-- Ensures the summary is **always current**
-- Provides **extremely fast read performance**
+- Takes a query and **creates a summary table** (a "lightning table") for it
+- Generates the **triggers** that keep it updated on INSERT, UPDATE and DELETE
+- **Backfills** existing rows in small chunks while your application keeps writing
+- Lets you read the result with a plain `SELECT` instead of aggregating every time
 
-No cron jobs.  
-No rebuilds.  
-No stale data.
+```sql
+-- Your query
+SELECT user_id, SUM(cost) AS total_cost
+FROM transactions
+WHERE type = 'DEBIT'
+GROUP BY user_id
 
----
-
-## ❌ The Problem with Summary Tables
-
-Traditional summary tables are:
-
-- Fragile and easy to break during crashes or bugs
-- Hard to keep in sync with live data
-- Prone to falling behind under heavy write load
-- A constant maintenance burden
-
-When they fail, they fail silently—and your data becomes wrong.
+-- What you read instead
+SELECT user_id, total_cost FROM my_lightning_table
+```
 
 ---
 
-## ✅ The LightningTables Approach
+## 🏁 Getting Started
 
-LightningTables replaces manual summary tables with **incrementally maintained materialized views**.
+You need a JDK (the project is built and tested with 25), Maven, and a MariaDB database for testing.
 
-- Updates happen **at write time**
-- Data is **always correct**
-- No lag, no rebuild windows
-- No application-level sync logic
+```bash
+# Build the engine, then the command line tool
+(cd LightningTables-core && mvn install -DskipTests)
+(cd LightningTables-cli && mvn package)
 
-If the write succeeds, the summary updates. Period.
+java -jar LightningTables-cli/target/LightningTables-cli-v0.0.2-alpha.jar
+```
 
----
+The tool asks for your database connection and can then create, list and delete lightning tables. A lightning table needs a name that no other table has. Answer `y` when it offers to create its application tables: creating a lightning table does not work without them.
 
-## ⚙️ Core Requirements
-
-### `updated_at` Is Mandatory
-
-To create a summary table, the base table **must** contain:
-
-- An `updated_at` column
-- The column must represent the **last modification time of the row**
-
-This field is foundational to LightningTables’s correctness and locking strategy.
+| Module | Contents |
+|---|---|
+| `LightningTables-core` | The engine: query parsing, trigger generation, backfill |
+| `LightningTables-cli` | The interactive command line tool |
+| `LightningTables-demo` | A live benchmark of a query against its lightning table |
 
 ---
 
-## 🧠 How LightningTables Works Internally
+## ⚙️ Requirements
 
-Creating a summary table while live traffic is ongoing is the hard problem.  
-LightningTables solves this with **minimal locking**, **transactional correctness**, and **guaranteed backfill accuracy**.
+- **MariaDB 10.7 or newer.** Tested on 10.11, 11.4 and 13.1.
+- **InnoDB** tables, and `binlog_format` set to `ROW` or `MIXED` (the default) if binary logging is on.
+- If binary logging is on, the database user needs the `SUPER` privilege to create triggers, or the server needs `log_bin_trust_function_creators=ON`.
+- The base table needs a **single-column primary key**: an integer, or a UUID stored as `UUID`, `CHAR`, `VARCHAR`, `BINARY` or `VARBINARY`.
 
----
-
-### 🔒 Step 1: Acquire a Minimal Write Lock
-
-When creating a new summary table, LightningTables briefly acquires a **small write lock** on the base table.
-
-During this lock, it performs exactly two operations:
-
-1. **Capture the high-water mark**
-   - Records the current timestamp (`lock_timestamp`)
-   - This timestamp guarantees **backfill accuracy**
-2. **Generate and apply trigger code**
-   - INSERT / UPDATE / DELETE triggers are created and activated
-
-The lock exists only long enough to guarantee a clean handoff.
+An `updated_at` column is **not** needed.
 
 ---
 
-### ⚡ Step 2: Release Lock & Enable Live Updates
+## 🔎 Supported Queries
 
-Once the triggers are active:
+A query can use:
 
-- The write lock is released immediately
-- New writes continue without interruption
-- All new changes are **incrementally applied** to the summary table
+- `SUM(column)` and `COUNT(*)`, at least one of them
+- One table
+- `WHERE`, using only values from the row itself
+- `GROUP BY` on plain columns
 
-From this point forward, the summary table is **live and correct**.
+Everything else is refused with an error, because a lightning table could not keep it correct. That includes:
 
----
+- `AVG`, `MIN`, `MAX`, `COUNT(column)` and `DISTINCT`. For an average, use `SUM` and `COUNT(*)` and divide when reading.
+- `JOIN`, subqueries, `HAVING`, `ORDER BY`, `LIMIT` and `WITH ROLLUP`. Sort, filter and limit when you read the lightning table.
+- Conditions that change without the row changing, such as `NOW()`, `CURRENT_DATE`, `RAND()` or `@variables`
 
-### 🔄 Step 3: Backfill Historical Data (Safely)
-
-With triggers handling new writes, LightningTables begins backfilling older data **based on the captured timestamp**:
-
-- Only rows where `updated_at <= lock_timestamp` are included in the backfill
-- Data is processed **in batches**
-- Each batch updates the summary table incrementally
-- No race conditions are possible
-
-Because the trigger system is already active, **all new writes after the lock are automatically applied**, guaranteeing **100% accuracy**.
+A lightning table names its group columns after the base table's columns, so an alias such as `user_id AS uid` is ignored. Aliases on `SUM` and `COUNT` are used.
 
 ---
 
-### 📊 Step 4: Progress Tracking
+## 🧠 How It Works
 
-Since backfill runs in controlled batches:
+### 🔒 Step 1: Create the triggers
 
-- Progress can be measured precisely
-- Completion percentage is accurate
-- You always know when the summary is fully synced
+The base table is locked for writing while LightningTables creates the triggers and notes the highest primary key. Before that, MariaDB waits for running transactions on the table to finish, so **a long transaction delays the lock, and your writes with it**. The time needed does not depend on the size of the table.
 
-When backfill completes, the summary table is:
+Two kinds of triggers are created:
 
-- 100% accurate
-- Fully synchronized
-- Continuously maintained going forward
+- **Permanent triggers** apply every change to the lightning table.
+- **Temporary triggers** remember what a row looked like before its first change during the backfill. They store this in a table called `<lightning table>_backfill`.
 
----
+### 🔄 Step 2: Backfill the existing rows
 
-## 🕒 Timeline Diagram
+Existing rows are added in primary key order, 5,000 at a time, by four threads. Each chunk is one short statement that does not lock the rows it reads. There is no long-running transaction or snapshot, so this also works for very large tables.
+
+Your application can insert, update and delete rows in the meantime. A chunk takes unchanged rows from the base table and the original values of changed rows from the temporary table. The permanent triggers account for the change itself, so **every row is counted exactly once**.
+
+Until the backfill has finished, the lightning table contains **incomplete totals**.
+
+### 🧹 Step 3: Clean up
+
+The temporary triggers and their table are removed. From here on, the permanent triggers do all the work.
+
+If the backfill fails, its triggers are removed, but the incomplete lightning table stays. If the process is killed, the triggers stay too. In both cases, delete the lightning table with the command line tool and create it again.
 
     Time ─────────────────────────────────────────────────────────▶
 
-    [ Acquire Write Lock ]
-            |
-            |-- Capture current timestamp (lock_timestamp)
-            |-- Create & enable triggers
-            |
-    [ Release Lock ]
-
-                             ┌──────────────────────────┐
-                             │ Live writes keep coming   │
-                             │ Triggers update summary   │
-                             └──────────────────────────┘
-                                    ▲
-                                    │
-                    ┌────────────────────────────────────┐
-                    │ Backfill historical data in batches │
-                    │ Only rows where updated_at <= timestamp │
-                    └────────────────────────────────────┘
-
-    Result:
-    ✔ Summary table is correct
-    ✔ No downtime
-    ✔ No rebuild window
-    ✔ No data drift
+    [ Lock ]  create triggers, note the highest key
+        |
+    [ Unlock ]
+        |
+        |   Application writes ──▶ permanent triggers ──▶ lightning table
+        |                     └──▶ temporary triggers ──▶ original values
+        |                                                      |
+        |   Existing rows, chunk by chunk ─────────────────────┴──▶ lightning table
+        |
+    [ Done ]  remove the temporary triggers and table
 
 ---
 
-## ❓ Why Triggers, Not Cron Jobs?
+## 🚧 Known Limitations
 
-Cron-based refresh systems rebuild summary tables on a schedule. That approach introduces serious problems.
+**These can make your application's own writes fail**, because the triggers run inside them:
 
-### 🚫 Problems with Cron Jobs
+- A `SUM` column has the same type as the column it adds up. When the total no longer fits, writes to the base table fail.
+- Summing an `UNSIGNED` column makes updates and deletes fail.
+- A `NULL` in a summed column or a `GROUP BY` column makes the write fail. Only use `NOT NULL` columns.
+- On MariaDB 11.6 and newer, a transaction that reads first and writes later can fail with error 1020, "Record has changed since last read". This happens when another transaction changed the same group in between. Retry the transaction, or set `innodb_snapshot_isolation=OFF`.
+- With MariaDB 13.1 and version 3.5.7 of the MariaDB JDBC driver, a batch insert into the base table throws an `ArrayIndexOutOfBoundsException`, although the rows and totals were written. Adding `useBulkStmtsForInserts=false` to your application's connection URL avoids it.
 
-- **Data staleness** – data is only correct after the next run
-- **Rebuild overhead** – full refreshes get slower as data grows
-- **Failure windows** – missed runs silently corrupt accuracy
-- **Lag under load** – heavy writes cause refresh backlogs
-- **Complex recovery** – failures require manual resyncs
+**These leave wrong totals without an error**, because MariaDB runs no triggers for them:
 
-Cron jobs optimize *when* data updates—not *how*.
+- `TRUNCATE TABLE` on the base table
+- Rows changed by a foreign key, such as `ON DELETE CASCADE`
 
----
+**There is no tool to check or rebuild a lightning table.** Delete it and create it again.
 
-### ✅ Why Triggers Work Better
-
-LightningTables uses **database triggers** to apply **incremental updates at write time**.
-
-- Updates are immediate
-- No rebuilds
-- No lag
-- No drift
-
-If a row changes, the summary changes in the same transaction.
-
----
-
-### 🔒 Transactional Safety
-
-Triggers run inside the same transaction as the write:
-
-- Write succeeds → summary updates
-- Write fails → nothing changes
-
-Partial or inconsistent state is impossible.
-
----
-
-### ⚡ Performance by Design
-
-Triggers update **only what changed**.
-
-- One insert → one aggregate update
-- One delete → one subtraction
-- One update → one delta adjustment
-
-This keeps performance predictable—even at scale.
-
----
-
-## 🧠 Why It Matters
-
-- **Instant access** to complex aggregates
-- **Always-up-to-date data**
-- **No operational overhead**
-- **Predictable performance**
-
-This is the performance of summary tables—without the risk.
+**It costs write performance.** Every write also updates a row in the lightning table and holds a lock on it until the transaction ends. Transactions that change the same group therefore wait for each other, and can deadlock. A query without `GROUP BY` has only one group, so all writes to that table are done one at a time.
 
 ---
 
 ## ❓ FAQ
 
-### Will triggers slow down writes?
-Triggers add a small, predictable cost to writes, but this is usually outweighed by:
+### Is this safe for production use?
+**No.** See the known limitations above.
 
-- Eliminating expensive read-time aggregations
-- Removing full-table refresh jobs
-- Avoiding cache invalidation layers
-
-In most systems, **overall throughput improves**.
-
----
+### Why triggers and not cron jobs?
+A cron job recalculates the summary on a schedule: the data is stale between runs, and every run gets slower as the table grows. Triggers apply only what changed, in the same transaction as the write. The price is that every write does more work.
 
 ### What happens if the database crashes?
-Nothing breaks.
+A write and its summary update are in the same transaction, so either both are saved or neither is. If a backfill was running, delete the lightning table and create it again.
 
-Triggers are transactional:
-- Either both the write and summary update commit
-- Or neither does
-
-There is no partial state to recover.
+### Does this replace MariaDB's built-in views?
+No. A view can contain any query and is calculated when you read it. A lightning table supports only simple aggregates, but its results are already calculated.
 
 ---
 
-### Can summaries fall behind?
-No.
+## 🎯 What It Is Aimed At
 
-Updates happen synchronously with writes.  
-If the data exists, the summary is correct.
-
----
-
-### Does this replace MariaDB’s built-in views?
-Yes—and more.
-
-Standard views are recomputed at query time.  
-LightningTables summaries are **precomputed and incrementally maintained**.
-
----
-
-### What kinds of queries are supported?
-Ideal candidates include:
-
-- Aggregations (`COUNT`, `SUM`, `AVG`)
-- `GROUP BY` queries
-
-Support will expand as the engine evolves.
-
----
-
-### Can I rebuild a summary if needed?
-Yes.
-
-LightningTables can:
-
-- Rebuild summaries from scratch
-- Validate correctness
-- Resume incremental updates afterward
-
-This is intended for rare recovery or schema changes—not daily operation.
-
----
-
-### Is this safe for production use?
-The architecture is database-native and proven.
-
-The project itself is **early-stage**, so production use should be approached carefully until the engine stabilizes.
-
----
-
-## 🎯 Ideal Use Cases
+Data that is read far more often than it is written, such as:
 
 - Dashboards and analytics
 - Counters and statistics
-- Financial summaries
 - Leaderboards
-- High-read, high-write systems
-
----
-
-## ⚠️ Status
-
-**Early development**
-
-Expect rapid iteration and breaking changes.
 
 ---
 
@@ -323,12 +184,8 @@ Expect rapid iteration and breaking changes.
 
 > *If data changes, derived data should update immediately.*
 
-LightningTables exists to make correctness and performance the default—not an ongoing maintenance task.
-
 ---
 
-## 🗡️ Final Word
+## ⚖️ License
 
-If you’re still maintaining summary tables by hand…
-
-**LightningTables is built to replace them.**
+[GNU General Public License v3.0](LICENSE)

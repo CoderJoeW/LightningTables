@@ -26,7 +26,8 @@ data class ColumnSpec(
  */
 abstract class DockerComposeTestBase {
     companion object {
-        private const val JDBC_URL = "jdbc:mariadb://localhost:3307/lightningtables"
+        // Without this option, driver 3.5.7 fails on MariaDB 13.1 after a batch insert into a table with these triggers.
+        private const val JDBC_URL = "jdbc:mariadb://localhost:3307/lightningtables?useBulkStmtsForInserts=false"
         private const val USERNAME = "testuser"
         private const val PASSWORD = "testpassword"
         private const val DOCKER_COMPOSE_FILE = "docker-compose.test.yml"

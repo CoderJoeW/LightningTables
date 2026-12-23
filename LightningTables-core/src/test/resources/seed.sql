@@ -98,7 +98,8 @@ INSERT INTO users (first_name, last_name) VALUES
 ('Pete', 'Patterson'),
 ('Ruby', 'Bryant'),
 ('Sean', 'Alexander'),
-('Tess', 'Russell');
+('Tess', 'Russell'),
+('Uma', 'Griffin');
 
 -- Seed transactions table (5000 transactions distributed across all users)
 INSERT INTO transactions (user_id, type, service, cost) VALUES

@@ -7,6 +7,7 @@ import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import java.sql.SQLException
 
 class LightningTablesService {
     fun ltTablesExists(): Boolean {
@@ -56,8 +57,15 @@ class LightningTablesService {
     }
 
     fun createLightningTable(result: TriggerGeneratorResult) {
-        transaction {
-            exec(result.lightningTable)
+        try {
+            transaction {
+                exec(result.lightningTable)
+            }
+        } catch (e: SQLException) {
+            check(e.errorCode != TABLE_EXISTS) {
+                "Table `${result.lightningTableName}` already exists. Choose another name for the lightning table."
+            }
+            throw e
         }
     }
 
@@ -67,6 +75,7 @@ class LightningTablesService {
                 exec("DROP TRIGGER IF EXISTS `${entry.insertTriggerName}`")
                 exec("DROP TRIGGER IF EXISTS `${entry.updateTriggerName}`")
                 exec("DROP TRIGGER IF EXISTS `${entry.deleteTriggerName}`")
+                BackfillChangeLog.drop(entry.tableName)
                 exec("DROP TABLE IF EXISTS `${entry.tableName}`")
                 LtTablesTable.deleteWhere { LtTablesTable.id eq entry.id }
             }
@@ -74,6 +83,10 @@ class LightningTablesService {
         } catch (e: Exception) {
             false
         }
+    }
+
+    private companion object {
+        const val TABLE_EXISTS = 1050
     }
 }
 
