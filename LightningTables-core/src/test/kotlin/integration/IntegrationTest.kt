@@ -48,6 +48,7 @@ class IntegrationTest : DockerComposeTestBase() {
                 mapOf(
                     "user_id" to ColumnSpec(typeName = "INT", size = 10, decimalDigits = 0, nullable = false),
                     "total_cost" to ColumnSpec(typeName = "DECIMAL", size = 10, decimalDigits = 2, nullable = false),
+                    "lightning_row_count" to ColumnSpec(typeName = "BIGINT", size = 19, decimalDigits = 0, nullable = false),
                 )
 
             assertEquals(expected, specs, "Column specs should match")

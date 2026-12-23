@@ -25,7 +25,7 @@ class LightningTableNamingTest {
         val result = parser.generate(query)
 
         assertEquals("transactions_lightning", result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `transactions_lightning`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `transactions_lightning`"))
     }
 
     @Test
@@ -39,7 +39,7 @@ class LightningTableNamingTest {
         val result = parser.generate(query)
 
         assertEquals("user_transactions_lightning", result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `user_transactions_lightning`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `user_transactions_lightning`"))
     }
 
     @Test
@@ -53,7 +53,7 @@ class LightningTableNamingTest {
         val result = parser.generate(query)
 
         assertEquals("user_transactions_2024_lightning", result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `user_transactions_2024_lightning`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `user_transactions_2024_lightning`"))
     }
 
     @Test
@@ -83,7 +83,7 @@ class LightningTableNamingTest {
         val result = parser.generate(query, lightningTable = customName)
 
         assertEquals(customName, result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `$customName`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `$customName`"))
     }
 
     @Test
@@ -98,7 +98,7 @@ class LightningTableNamingTest {
         val result = parser.generate(query, lightningTable = customName)
 
         assertEquals(customName, result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `$customName`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `$customName`"))
     }
 
     @Test
@@ -113,7 +113,7 @@ class LightningTableNamingTest {
         val result = parser.generate(query, lightningTable = customName)
 
         assertEquals(customName, result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `$customName`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `$customName`"))
     }
 
     @Test
@@ -159,7 +159,7 @@ class LightningTableNamingTest {
         val result = parser.generate(query, lightningTable = customName)
 
         assertEquals(customName, result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `$customName`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `$customName`"))
     }
 
     @Test
@@ -174,7 +174,7 @@ class LightningTableNamingTest {
         val result = parser.generate(query, lightningTable = customName)
 
         assertEquals(customName, result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `$customName`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `$customName`"))
     }
 
     @Test
@@ -189,6 +189,6 @@ class LightningTableNamingTest {
         val result = parser.generate(query, lightningTable = customName)
 
         assertEquals(customName, result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `$customName`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `$customName`"))
     }
 }

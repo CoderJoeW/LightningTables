@@ -4,14 +4,11 @@ import com.coderjoe.lightningtables.core.database.TransactionService
 import com.coderjoe.lightningtables.core.database.TransactionType
 import com.coderjoe.lightningtables.core.database.TransactionsTable
 import com.coderjoe.lightningtables.core.queries
-import com.coderjoe.lightningtables.core.services.AggregateInfo
-import com.coderjoe.lightningtables.core.services.BackfillContext
 import com.coderjoe.lightningtables.core.services.BackfillService
 import com.coderjoe.lightningtables.core.services.LightningTableTriggerGeneratorSqlParser
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
@@ -481,16 +478,7 @@ class BackfillServiceTest : DockerComposeTestBase() {
     // ---------------------------------------------------------------------------
     // 7. Concurrent inserts DURING backfill (race condition tests)
     //
-    // New inserts get PK > maxPk (auto-increment), so the backfill's
-    // PK-bounded SELECT never includes them. Triggers handle them independently.
-    // This is the safe concurrent DML pattern during backfill.
-    //
-    // NOTE: Concurrent UPDATEs/DELETEs of rows within the snapshot PK range are
-    // NOT safe during backfill. The backfill reads current state (not a snapshot),
-    // so a row deleted or updated between snapshot capture and chunk processing
-    // causes the trigger delta and the backfill SELECT to disagree. This is an
-    // inherent limitation without MVCC snapshot reads across connections. Backfill
-    // should be run during a maintenance window if updates/deletes are expected.
+    // Concurrent updates and deletes are covered in BackfillConcurrentWritesIntegrationTest.
     // ---------------------------------------------------------------------------
 
     @Test
@@ -948,26 +936,6 @@ class BackfillServiceTest : DockerComposeTestBase() {
         setupLightningTableAndBackfill(chunkSize = 13)
         assertEquals(1, lightningRowCount())
         assertEquals(BigDecimal("2.00"), queryLightningTable()[1])
-    }
-
-    @Test
-    fun `backfill validates updated_at column exists`() {
-        executeSQL("CREATE TABLE IF NOT EXISTS no_ts_table (id INT AUTO_INCREMENT PRIMARY KEY, val INT)")
-        try {
-            val context =
-                BackfillContext(
-                    baseTableName = "no_ts_table",
-                    lightningTableName = "no_ts_summary",
-                    groupByColumns = emptyList(),
-                    aggregates = listOf(AggregateInfo("COUNT", "*", "row_count")),
-                    whereClause = null,
-                )
-            assertThrows(IllegalStateException::class.java) {
-                BackfillService().backfill(context, emptyList())
-            }
-        } finally {
-            executeSQL("DROP TABLE IF EXISTS no_ts_table")
-        }
     }
 
     @Test

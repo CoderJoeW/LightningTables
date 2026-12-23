@@ -34,12 +34,29 @@ object MainMenu {
                     val tableName = ConsoleInputHelper.getInputWithLabel("Enter name for the lightning table: ")
                     println()
                     println("Creating lightning table '$tableName'...")
-                    val result = sqlParser.generate(query, tableName)
+                    val result =
+                        try {
+                            sqlParser.generate(query, tableName)
+                        } catch (e: IllegalArgumentException) {
+                            println("Error: ${e.message}")
+                            continue
+                        }
 
-                    lightningTableService.createLightningTable(result)
+                    try {
+                        lightningTableService.createLightningTable(result)
+                    } catch (e: IllegalStateException) {
+                        println("Error: ${e.message}")
+                        continue
+                    }
                     lightningTableService.insert(result, query)
 
-                    BackfillService().backfill(result.backfillContext, result.triggers.values.toList())
+                    try {
+                        BackfillService().backfill(result.backfillContext, result.triggers.values.toList())
+                    } catch (e: Exception) {
+                        println("Error: ${e.message}")
+                        println("Lightning table '$tableName' is incomplete. Delete it before you try again.")
+                        continue
+                    }
                     println("Lightning table '$tableName' created successfully.")
                 }
                 "2" -> {

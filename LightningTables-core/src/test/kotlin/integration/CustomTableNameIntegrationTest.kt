@@ -24,7 +24,7 @@ class CustomTableNameIntegrationTest : DockerComposeTestBase() {
         val result = parser.generate(query)
 
         assertEquals("transactions_user_id_lightning", result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `transactions_user_id_lightning`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `transactions_user_id_lightning`"))
     }
 
     @Test
@@ -33,7 +33,7 @@ class CustomTableNameIntegrationTest : DockerComposeTestBase() {
         val result = parser.generate(query)
 
         assertEquals("transactions_user_id_lightning", result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `transactions_user_id_lightning`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `transactions_user_id_lightning`"))
     }
 
     // --- Custom table names with automatic naming as comparison ---
@@ -435,7 +435,7 @@ class CustomTableNameIntegrationTest : DockerComposeTestBase() {
 
         // Verify custom name is used instead of automatic "transactions_user_id_lightning"
         assertEquals(customName, result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `$customName`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `$customName`"))
 
         transaction {
             TransactionsTable.deleteAll()
@@ -463,7 +463,7 @@ class CustomTableNameIntegrationTest : DockerComposeTestBase() {
         val result = parser.generate(query, lightningTable = customName)
 
         assertEquals(customName, result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `$customName`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `$customName`"))
 
         transaction {
             TransactionsTable.deleteAll()
@@ -517,7 +517,7 @@ class CustomTableNameIntegrationTest : DockerComposeTestBase() {
         val result = parser.generate(query, lightningTable = customName)
 
         assertEquals(customName, result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `$customName`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `$customName`"))
 
         transaction {
             TransactionsTable.deleteAll()
@@ -544,6 +544,6 @@ class CustomTableNameIntegrationTest : DockerComposeTestBase() {
         val result = parser.generate(query, lightningTable = customName)
 
         assertEquals(customName, result.lightningTableName)
-        assertTrue(result.lightningTable.contains("CREATE TABLE IF NOT EXISTS `$customName`"))
+        assertTrue(result.lightningTable.contains("CREATE TABLE `$customName`"))
     }
 }
